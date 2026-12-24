@@ -102,8 +102,8 @@ def plain(name, value):
 ROOT = Node('manifest')
 ROOT.attrs = [
     plain('package', 'io.minis.shizukuinstaller'),
-    ('android', 'versionCode', 'int', 1),
-    ('android', 'versionName', 'str', '1.0'),
+    ('android', 'versionCode', 'int', 2),
+    ('android', 'versionName', 'str', '1.1'),
 ]
 
 n_sdk = Node('uses-sdk')
@@ -164,7 +164,8 @@ n_act.children.append(_filter(
     ['android.intent.category.LAUNCHER'],
     []))
 
-# 打开 APK / APKS / XAPK / APKM：常见 MIME
+# 只按 APK 的 MIME 关联；ZIP / octet-stream 范围太宽（会把 GameToday 的 12GB
+# 游戏数据包之类也导到本 App），xapk/apks/apkm 改由下面的扩展名匹配。
 n_act.children.append(_filter(
     ['android.intent.action.VIEW', 'android.intent.action.INSTALL_PACKAGE'],
     ['android.intent.category.DEFAULT'],
@@ -172,9 +173,6 @@ n_act.children.append(_filter(
         [('android', 'scheme', 'str', 'content')],
         [('android', 'scheme', 'str', 'file')],
         [('android', 'mimeType', 'str', 'application/vnd.android.package-archive')],
-        [('android', 'mimeType', 'str', 'application/zip')],
-        [('android', 'mimeType', 'str', 'application/x-zip-compressed')],
-        [('android', 'mimeType', 'str', 'application/octet-stream')],
     ]))
 
 # 按文件扩展名匹配（很多文件管理器只给 */* 或没有 MIME）
