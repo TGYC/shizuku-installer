@@ -102,8 +102,7 @@ public class MainActivity extends Activity {
     private boolean installing = false;
     private int parseSeq = 0;
     private int shizukuState = -1; // 0 未运行 / 1 未授权 / 2 就绪
-    private boolean autoInstallPending = false;
-    private boolean autoPermRequested = false;
+    private boolean confirmInstallPending = false; // 外部打开（GamesToday / 文件管理器 / 浏览器）时等用户确认后再安装
 
     private File currentArchive;
     private Plan currentPlan;
@@ -242,7 +241,6 @@ public class MainActivity extends Activity {
         }
         updateInstallButton();
         if (verbose) addLog("[Shizuku] " + detail);
-        maybeAutoInstall();
     }
 
     private void onStatusAction() {
@@ -329,8 +327,7 @@ public class MainActivity extends Activity {
             return;
         }
         final int seq = ++parseSeq;
-        autoInstallPending = auto;
-        autoPermRequested = false;
+        confirmInstallPending = auto;
         loading = true;
         currentArchive = null;
         currentPlan = null;
@@ -410,7 +407,7 @@ public class MainActivity extends Activity {
                             progressBox.setVisibility(View.GONE);
                             showPlan(plan);
                             updateInstallButton();
-                            maybeAutoInstall();
+                            maybeConfirmInstall();
                         }
                     });
                 } catch (final Throwable t) {
@@ -438,7 +435,7 @@ public class MainActivity extends Activity {
                                 currentPlan = rp;
                                 showPlan(rp);
                                 updateInstallButton();
-                                maybeAutoInstall();
+                                maybeConfirmInstall();
                                 return;
                             }
                             fileSub.setText("读取失败");
@@ -447,7 +444,6 @@ public class MainActivity extends Activity {
                             updateInstallButton();
                         }
                     });
-                    if (rp == null) autoInstallPending = false;
                 }
             }
         });
@@ -966,26 +962,53 @@ public class MainActivity extends Activity {
 
     // ---------- 安装 ----------
 
-    private void maybeAutoInstall() {
-        if (!autoInstallPending) return;
+    /** 外部打开（GamesToday / 文件管理器 / 浏览器）解析完成后：先弹确认框，等用户点「安装」才装。 */
+    private void maybeConfirmInstall() {
+        if (!confirmInstallPending) return;
         if (loading || installing) return;
         if (currentPlan == null) return;
         if (currentArchive == null && !currentPlan.isRemote()) return;
-        if (shizukuState == 2) {
-            autoInstallPending = false;
-            addLog("自动开始安装…");
-            startInstall();
-        } else if (shizukuState == 1) {
-            if (!autoPermRequested) {
-                autoPermRequested = true;
-                requestShizukuPermission();
+        confirmInstallPending = false;
+        showConfirmInstallDialog(currentPlan);
+    }
+
+    private void showConfirmInstallDialog(final Plan p) {
+        if (isFinishing() || isDestroyed()) return;
+        try {
+            StringBuilder msg = new StringBuilder();
+            msg.append("应用：").append(!TextUtils.isEmpty(p.appName) ? p.appName : p.fileName).append("\n");
+            if (!TextUtils.isEmpty(p.packageName)) msg.append("包名：").append(p.packageName).append("\n");
+            if (!TextUtils.isEmpty(p.versionName) || p.versionCode >= 0) {
+                msg.append("版本：");
+                if (!TextUtils.isEmpty(p.versionName)) msg.append(p.versionName);
+                if (p.versionCode >= 0) msg.append(" (").append(p.versionCode).append(")");
+                msg.append("\n");
             }
-        } else {
-            if (!autoPermRequested) {
-                autoPermRequested = true;
-                addLog("Shizuku 未运行，无法自动安装；启动 Shizuku 后会自动继续");
-            }
-        }
+            msg.append("组件：").append(p.splits.size()).append(" 个，共 ")
+                    .append(ShizukuInstaller.humanSize(p.totalSize())).append("\n");
+            if (!TextUtils.isEmpty(currentLocation)) msg.append("位置：").append(currentLocation).append("\n");
+            if (!p.expansions.isEmpty()) msg.append("含 ").append(p.expansions.size()).append(" 个 OBB 数据文件\n");
+            msg.append("\n要安装这个应用吗？");
+            addLog("等待用户确认安装：" + (!TextUtils.isEmpty(p.appName) ? p.appName : p.fileName));
+            new AlertDialog.Builder(this)
+                    .setTitle("确认安装")
+                    .setMessage(msg.toString())
+                    .setPositiveButton("安装", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            addLog("用户已确认，开始安装");
+                            startInstall();
+                        }
+                    })
+                    .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            addLog("用户取消安装");
+                            toast("已取消安装");
+                        }
+                    })
+                    .show();
+        } catch (Throwable ignore) { }
     }
 
     private void startInstall() {
@@ -1299,19 +1322,22 @@ public class MainActivity extends Activity {
         logScroll.setBackground(roundRect(0xFF0A0D12, 0, 0, 10));
         logScroll.setVerticalScrollBarEnabled(true);
         logScroll.setScrollbarFadingEnabled(false);
-        // 外层 ScrollView 会抢走内层日志的上下滑手势，触摸日志面板时禁止外层拦截
-        logScroll.setOnTouchListener(new View.OnTouchListener() {
+        // 外层 ScrollView 会抢走内层日志的上下滑手势：触摸日志面板或日志文字时禁止外层拦截。
+        // 注意从 logScroll 的父级（logCard）开始禁止：这样外层不抢手势，logScroll 自己仍能拦截
+        // 子视图（logView）的手势进行滚动，长按 logView 选择复制也不受影响。
+        final View.OnTouchListener logTouchBlocker = new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent event) {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
-                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                    logScroll.getParent().requestDisallowInterceptTouchEvent(true);
                 } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                    v.getParent().requestDisallowInterceptTouchEvent(false);
+                    logScroll.getParent().requestDisallowInterceptTouchEvent(false);
                 }
                 return false;
             }
-        });
+        };
+        logScroll.setOnTouchListener(logTouchBlocker);
         logScroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
             @Override
             public void onScrollChange(View v, int scrollX, int scrollY, int oldScrollX, int oldScrollY) {
@@ -1327,6 +1353,7 @@ public class MainActivity extends Activity {
         logView.setLineSpacing(0, 1.18f);
         logView.setPadding(dp(10), dp(8), dp(10), dp(8));
         logScroll.addView(logView);
+        logView.setOnTouchListener(logTouchBlocker);
         logView.setOnLongClickListener(new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View v) {
