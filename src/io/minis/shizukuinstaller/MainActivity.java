@@ -297,6 +297,7 @@ public class MainActivity extends Activity {
             if (slash >= 0) name = name.substring(slash + 1);
         }
         addLog("[打开] " + name);
+        addLog("URI: " + uri);
         loadUri(uri, name, true);
     }
 
@@ -329,6 +330,10 @@ public class MainActivity extends Activity {
                     File dir = new File(getCacheDir(), "work");
                     deleteRec(dir);
                     if (!dir.exists() && !dir.mkdirs()) throw new Exception("无法创建缓存目录");
+                    if (sizeHint > 6L * 1024 * 1024 * 1024) {
+                        throw new Exception("文件太大（" + ShizukuInstaller.humanSize(sizeHint)
+                                + "），不是 APK / APKS / XAPK 安装包");
+                    }
                     if (sizeHint > 0) {
                         long avail = dir.getUsableSpace();
                         if (avail < sizeHint + 32L * 1024 * 1024) {
@@ -385,7 +390,7 @@ public class MainActivity extends Activity {
                         }
                     });
                 } catch (final Throwable t) {
-                    final String msg = t.getMessage() != null ? t.getMessage() : t.toString();
+                    final String msg = readErrorText(t);
                     main.post(new Runnable() {
                         @Override
                         public void run() {
@@ -919,6 +924,17 @@ public class MainActivity extends Activity {
         try {
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
         } catch (Throwable ignore) { }
+    }
+
+    private static String readErrorText(Throwable t) {
+        String m = t.getMessage() == null ? t.toString() : t.getMessage();
+        if (t instanceof java.io.FileNotFoundException || m.contains("ENOENT")) {
+            return "无法打开文件：文件不存在或访问授权已失效（下载器可能在「打开」后删除了临时文件）";
+        }
+        if (t instanceof SecurityException || m.contains("EACCES") || m.contains("Permission Denial")) {
+            return "没有读取该文件的权限，请重新从文件管理器打开或在本 App 内选择文件";
+        }
+        return m;
     }
 
     private static String extOf(String name) {

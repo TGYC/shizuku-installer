@@ -95,7 +95,7 @@ public class ArchiveParser {
             // ---------- 普通 ZIP ----------
             plan.type = Plan.TYPE_ZIP;
             plan.typeLabel = "ZIP";
-            if (allApks.isEmpty()) throw new Exception("压缩包里没有找到 APK 文件");
+            if (allApks.isEmpty()) throw new Exception("压缩包里没有 APK 文件（这不是 APK / APKS / XAPK 安装包）");
             for (ZipEntry ze : allApks) addSplit(zip, plan, ze, null);
             sortBaseFirst(plan);
             ZipEntry base = findBaseEntry(zip, plan);
