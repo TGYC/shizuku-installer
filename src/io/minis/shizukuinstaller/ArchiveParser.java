@@ -333,8 +333,12 @@ public class ArchiveParser {
         int idx = -1;
         for (int i = 0; i < plan.splits.size(); i++) {
             Plan.Split s = plan.splits.get(i);
-            String b = s.entry != null ? baseName(s.entry).toLowerCase(Locale.ROOT) : "base.apk";
-            if ("base".equalsIgnoreCase(s.label) || b.equals("base.apk") || b.equals("base-master.apk")) {
+            String b;
+            if (s.entry != null) b = baseName(s.entry).toLowerCase(Locale.ROOT);
+            else if (s.remotePath != null) b = baseName(s.remotePath).toLowerCase(Locale.ROOT);
+            else b = "";
+            if ("base".equalsIgnoreCase(s.label) || "base.apk".equalsIgnoreCase(s.label)
+                    || b.equals("base.apk") || b.equals("base-master.apk")) {
                 idx = i;
                 break;
             }

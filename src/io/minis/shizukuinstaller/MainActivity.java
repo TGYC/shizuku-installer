@@ -573,8 +573,6 @@ public class MainActivity extends Activity {
             bgLog("[GamesToday] 检测到解包目录，直接从目录安装：" + dir);
             Plan p = ArchiveParser.buildGamesTodayPlan(pkg, dir, probe);
             currentLocation = dir;
-            bgLog("识别为 GamesToday 解包目录：" + p.appName + " / " + p.packageName
-                    + " / " + p.splits.size() + " 个组件");
             return p;
         } catch (Throwable t) {
             bgLog("[GamesToday] 回退失败：" + t);
@@ -1006,6 +1004,26 @@ public class MainActivity extends Activity {
             }
             if ("content".equals(scheme)) {
                 String auth = uri.getAuthority();
+                // GamesToday FileProvider：把 /name/、/external_storage_root/ 等还原成真实路径
+                if ("com.hotplaygames.gt.fileProvider".equals(auth)) {
+                    List<String> segs = uri.getPathSegments();
+                    if (segs != null && segs.size() >= 2) {
+                        String root = segs.get(0);
+                        StringBuilder rel = new StringBuilder();
+                        for (int i = 1; i < segs.size(); i++) {
+                            if (i > 1) rel.append('/');
+                            rel.append(segs.get(i));
+                        }
+                        if ("external_storage_root".equals(root)) return "/storage/emulated/0/" + rel;
+                        if ("root_path".equals(root)) return "/" + rel;
+                        if ("name".equals(root)) {
+                            return "/data/user/0/com.hotplaygames.gt/files/com.hotplaygames.gt/" + rel;
+                        }
+                        if ("privacy".equals(root)) {
+                            return "/data/user/0/com.hotplaygames.gt/files/privacy/" + rel;
+                        }
+                    }
+                }
                 // DocumentsProvider：content://...externalstorage.documents/document/primary%3ADownload%2Ffoo.xapk
                 if (auth != null && auth.contains("documents")) {
                     String docId = null;

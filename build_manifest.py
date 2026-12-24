@@ -103,8 +103,8 @@ def plain(name, value):
 ROOT = Node('manifest')
 ROOT.attrs = [
     plain('package', 'io.minis.shizukuinstaller'),
-    ('android', 'versionCode', 'int', 4),
-    ('android', 'versionName', 'str', '1.3'),
+    ('android', 'versionCode', 'int', 5),
+    ('android', 'versionName', 'str', '1.4'),
 ]
 
 n_sdk = Node('uses-sdk')
