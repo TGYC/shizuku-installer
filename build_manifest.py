@@ -103,8 +103,8 @@ def plain(name, value):
 ROOT = Node('manifest')
 ROOT.attrs = [
     plain('package', 'io.minis.shizukuinstaller'),
-    ('android', 'versionCode', 'int', 5),
-    ('android', 'versionName', 'str', '1.4'),
+    ('android', 'versionCode', 'int', 6),
+    ('android', 'versionName', 'str', '1.5'),
 ]
 
 n_sdk = Node('uses-sdk')
@@ -115,7 +115,8 @@ n_sdk.attrs = [
 ROOT.children.append(n_sdk)
 
 for _perm in ['moe.shizuku.manager.permission.API_V23',
-              'android.permission.QUERY_ALL_PACKAGES']:
+              'android.permission.QUERY_ALL_PACKAGES',
+              'android.permission.INTERNET']:
     n_perm = Node('uses-permission')
     n_perm.attrs = [('android', 'name', 'str', _perm)]
     ROOT.children.append(n_perm)
