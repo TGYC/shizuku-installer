@@ -17,6 +17,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -39,6 +41,7 @@ import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -91,6 +94,7 @@ public class MainActivity extends Activity {
 
     private File currentArchive;
     private Plan currentPlan;
+    private String currentLocation;
 
     private interface CopyProgress {
         void onProgress(long copied, long total);
@@ -325,7 +329,9 @@ public class MainActivity extends Activity {
         progressBar.setProgress(0);
         progressText.setText("读取文件…");
         updateInstallButton();
+        currentLocation = describeLocation(uri);
         addLog("读取：" + name);
+        addLog("位置：" + currentLocation);
 
         final long sizeHint = querySize(uri);
         task.execute(new Runnable() {
@@ -544,7 +550,8 @@ public class MainActivity extends Activity {
         appNoteView.setVisibility(notes.length() > 0 ? View.VISIBLE : View.GONE);
 
         addLog("识别为 " + p.typeLabel + "：" + p.appName + " / " + p.packageName
-                + " / " + p.splits.size() + " 个组件");
+                + " / " + p.splits.size() + " 个组件"
+                + (currentLocation != null ? " · 位置 " + currentLocation : ""));
     }
 
     /** GamesToday 解包目录回退（在后台线程调用）：返回 Plan 或 null。 */
@@ -565,6 +572,7 @@ public class MainActivity extends Activity {
             }
             bgLog("[GamesToday] 检测到解包目录，直接从目录安装：" + dir);
             Plan p = ArchiveParser.buildGamesTodayPlan(pkg, dir, probe);
+            currentLocation = dir;
             bgLog("识别为 GamesToday 解包目录：" + p.appName + " / " + p.packageName
                     + " / " + p.splits.size() + " 个组件");
             return p;
@@ -987,6 +995,53 @@ public class MainActivity extends Activity {
         try {
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
         } catch (Throwable ignore) { }
+    }
+
+    /** 把 content:// / file:// 尽量还原成存储上的真实路径，供日志显示。 */
+    private String describeLocation(Uri uri) {
+        try {
+            String scheme = uri.getScheme();
+            if ("file".equals(scheme)) {
+                return uri.getPath() != null ? uri.getPath() : uri.toString();
+            }
+            if ("content".equals(scheme)) {
+                String auth = uri.getAuthority();
+                // DocumentsProvider：content://...externalstorage.documents/document/primary%3ADownload%2Ffoo.xapk
+                if (auth != null && auth.contains("documents")) {
+                    String docId = null;
+                    try { docId = DocumentsContract.getDocumentId(uri); } catch (Throwable ignore) { }
+                    if (docId == null) {
+                        String seg = uri.getLastPathSegment();
+                        if (seg != null) docId = Uri.decode(seg);
+                    }
+                    if (docId != null) {
+                        int colon = docId.indexOf(':');
+                        if (colon >= 0) {
+                            String vol = docId.substring(0, colon);
+                            String rel = docId.substring(colon + 1);
+                            if ("primary".equalsIgnoreCase(vol)) return "/storage/emulated/0/" + rel;
+                            return "/storage/" + vol + "/" + rel;
+                        }
+                    }
+                }
+                // MediaStore / Downloads：尝试 _data 列
+                Cursor c = null;
+                try {
+                    c = getContentResolver().query(uri, new String[]{MediaStore.MediaColumns.DATA}, null, null, null);
+                    if (c != null && c.moveToFirst()) {
+                        int idx = c.getColumnIndex(MediaStore.MediaColumns.DATA);
+                        if (idx >= 0 && !c.isNull(idx)) {
+                            String p = c.getString(idx);
+                            if (!TextUtils.isEmpty(p)) return p;
+                        }
+                    }
+                } catch (Throwable ignore) {
+                } finally {
+                    if (c != null) try { c.close(); } catch (Throwable ignore) { }
+                }
+            }
+        } catch (Throwable ignore) { }
+        return uri.toString();
     }
 
     private static String readErrorText(Throwable t) {
