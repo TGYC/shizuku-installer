@@ -12,7 +12,7 @@
 ## 功能
 
 - 支持输入：`.apk`、`.apks`（bundletool）、`.xapk`（APKPure 等）、普通含 APK 的 `.zip`、`.apkm` 里的 APK 条目
-- **打开即装**：从文件管理器 / 下载完成通知点「打开」时自动读取 → 解析 → 安装
+- **打开即装**：从文件管理器 / 下载完成通知点「打开」时自动读取 → 解析 → 弹出「确认安装」对话框，点「安装」后才开始（不会不询问就装）
 - **APKS**：收集 `splits/` 下全部分包 + 各模块 master；有 `universal.apk` 只装 universal；只有 `standalone/` 时按 ABI 选一个
 - **XAPK**：读 `manifest.json` 的 `split_apks`（file + id），自动处理 `expansions`（OBB）
 - **GamesToday（com.hotplaygames.gt）**：GamesToday 把下载的 XAPK 解包在
@@ -43,8 +43,8 @@
 
 1. 手机上启动 Shizuku（无线调试或 root），保持运行。
 2. 安装 APK，打开一次并允许 Shizuku 授权。
-3. 在文件管理器 / 浏览器下载完成通知里点「打开」`.xapk` / `.apks`，App 会读取 → 解析 → 自动开始安装。
-   也可以打开 App 后点「选择 APKS / XAPK / APK 文件」。
+3. 在文件管理器 / 浏览器下载完成通知里点「打开」`.xapk` / `.apks`，App 会读取 → 解析 → 弹出「确认安装」对话框，点「安装」后开始安装。
+   也可以打开 App 后点「选择 APKS / XAPK / APK 文件」，再点页面上的「安装」按钮。
 4. 标题栏点「检查更新」可从 GitHub Releases 下载新版本并用 Shizuku 直接覆盖安装（自更新）。
 
 > 部分国产系统（vivo / 小米 / OPPO 等）会拦截 shell 安装：在系统弹出的「安全守护 / 安装确认」里点**继续安装**；
@@ -114,6 +114,8 @@ libs/                      Shizuku API 13.1.0 jars
   ABORTED 提示改为「安装被取消或未确认」；GamesToday FileProvider URI 还原为真实路径显示
 - 1.5 「检查更新」自更新（GitHub Releases）；修复日志面板无法上滑（嵌套 ScrollView 手势冲突），
   自动滚动改为贴底才跟随；新增 CHANGELOG.md
+- 1.6 外部打开（GamesToday / 文件管理器 / 浏览器）不再直接安装，改为弹出「确认安装」对话框等待用户确认；
+  长按日志可选择/复制（对话框），并兼容日志上下滑动
 
 完整更新日志见 [CHANGELOG.md](CHANGELOG.md)。
 
