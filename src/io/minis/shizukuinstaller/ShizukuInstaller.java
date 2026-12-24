@@ -192,7 +192,7 @@ public class ShizukuInstaller {
             if (cout.contains("Failure") || commit.code != 0 || !clow.contains("success")) {
                 r.message = "安装失败：" + cleanPmError(cout);
                 r.raw = cout;
-                abandon(sid, cb);
+                // commit 失败后系统已结束该会话，再 abandon 会报 SecurityException，不必再调
                 sid = -1;
                 return r;
             }
@@ -392,7 +392,14 @@ public class ShizukuInstaller {
     private static void abandon(long sid, Callback cb) {
         try {
             ProcOut o = run(new String[]{"sh", "-c", "pm install-abandon " + sid}, 30000);
-            if (cb != null) cb.onLog("已取消会话 " + sid + (o.all().isEmpty() ? "" : "：" + o.all()));
+            String text = o.all();
+            if (o.code == 0) {
+                if (cb != null) cb.onLog("已取消会话 " + sid);
+            } else if (text.contains("SecurityException") || text.contains("no access")) {
+                if (cb != null) cb.onLog("会话 " + sid + " 已结束");
+            } else if (cb != null && !text.isEmpty()) {
+                cb.onLog("取消会话失败：" + cleanPmError(text));
+            }
         } catch (Throwable ignore) { }
     }
 
@@ -545,7 +552,8 @@ public class ShizukuInstaller {
         if (code.contains("NO_MATCHING_ABIS")) return "安装包不包含这台设备的 CPU 架构";
         if (code.contains("MISSING_SPLIT")) return "缺少必要的 split 组件，请确认文件完整";
         if (code.contains("USER_RESTRICTED") || code.contains("ABORTED")) {
-            return "被系统拦截，请在开发者选项开启「USB 安装」或关闭安装优化";
+            return "安装被取消或未确认：系统弹出安装确认时请点允许（锁屏状态会直接拒绝）；"
+                    + "若没弹窗，可在开发者选项开启「USB 安装」或关闭安装优化";
         }
         if (code.contains("INVALID_APK") || code.contains("PARSE_FAILED")) return "APK 文件损坏或格式不正确";
         if (code.contains("CONFLICTING_PROVIDER")) return "与已安装应用的 ContentProvider 冲突";

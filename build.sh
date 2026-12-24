@@ -1,12 +1,26 @@
 #!/bin/sh
-# Shizuku 安装器 构建脚本（资源无关：javac + d8 + 手写 AXML + apksigner）
+# Shizuku 安装器 构建脚本（资源无关：javac + d8 + 手写 AXML + apksigner，不需要 aapt2）
+#
+# 默认从 /tmp/sdk 读取 Android 工具，可用环境变量覆盖：
+#   ANDROID_JAR   android.jar      （例如 $ANDROID_HOME/platforms/android-34/android.jar）
+#   D8_JAR        d8.jar           （build-tools/<ver>/lib/d8.jar）
+#   APKSIGNER_JAR apksigner.jar    （build-tools/<ver>/lib/apksigner.jar）
+#   BUILD_DIR     临时构建目录      （默认 /tmp/szi-build）
 set -e
 PROJ="$(cd "$(dirname "$0")" && pwd)"
-SDK=/tmp/sdk
-AJ=$SDK/p37x/android-37.0/android.jar
-D8=$SDK/bt34/android-14/lib/d8.jar
-SIGNER=$SDK/bt34/android-14/lib/apksigner.jar
-B=/tmp/szi-build
+SDK="${SDK:-/tmp/sdk}"
+AJ="${ANDROID_JAR:-$SDK/p37x/android-37.0/android.jar}"
+D8="${D8_JAR:-$SDK/bt34/android-14/lib/d8.jar}"
+SIGNER="${APKSIGNER_JAR:-$SDK/bt34/android-14/lib/apksigner.jar}"
+B="${BUILD_DIR:-/tmp/szi-build}"
+
+for f in "$AJ" "$D8" "$SIGNER"; do
+  if [ ! -f "$f" ]; then
+    echo "缺少构建依赖: $f" >&2
+    echo "请设置 ANDROID_JAR / D8_JAR / APKSIGNER_JAR 指向对应的 jar。" >&2
+    exit 1
+  fi
+done
 
 rm -rf "$B"
 mkdir -p "$B/classes" "$B/dex" "$B/apk" "$PROJ/out"
