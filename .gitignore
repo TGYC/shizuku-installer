@@ -1,0 +1,13 @@
+# build output
+out/
+*.idsig
+
+# signing key — never commit
+*.keystore
+*.jks
+
+# IDE / OS
+.DS_Store
+.idea/
+*.iml
+local.properties

@@ -1,0 +1,945 @@
+package io.minis.shizukuinstaller;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ContentResolver;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.OpenableColumns;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.widget.CheckBox;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import rikka.shizuku.Shizuku;
+
+public class MainActivity extends Activity {
+
+    // ---------- 颜色 ----------
+    static final int BG = 0xFF0E1116;
+    static final int CARD = 0xFF161B22;
+    static final int CARD2 = 0xFF1D242E;
+    static final int TXT = 0xFFF2F5F8;
+    static final int SUBTXT = 0xFFC7D2E0;
+    static final int DIM = 0xFF8B98A9;
+    static final int ACCENT = 0xFF3B82F6;
+    static final int GREEN = 0xFF22C55E;
+    static final int YELLOW = 0xFFF59E0B;
+    static final int RED = 0xFFEF4444;
+    static final int BORDER = 0xFF2B3541;
+    static final int WARN = 0xFFF5B84A;
+
+    static final int REQ_PICK = 1001;
+    static final int REQ_SHIZUKU_PERM = 1002;
+
+    // ---------- 状态 ----------
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService task = Executors.newSingleThreadExecutor();
+    private final ArrayList<String> logLines = new ArrayList<String>();
+    private final SimpleDateFormat tsFmt = new SimpleDateFormat("HH:mm:ss", Locale.US);
+
+    private LinearLayout root;
+    private View statusDot;
+    private TextView statusTitle, statusDetail, statusAction;
+    private TextView pickBtn, fileTitle, fileSub;
+    private LinearLayout fileInfoBox, progressBox;
+    private ImageView appIcon;
+    private TextView appNameView, appPkgView, appVerView, appSplitsView, appNoteView;
+    private CheckBox cbReplace, cbDowngrade;
+    private TextView installBtn, progressText, logView;
+    private ProgressBar progressBar;
+    private ScrollView logScroll;
+
+    private boolean loading = false;
+    private boolean installing = false;
+    private int parseSeq = 0;
+    private int shizukuState = -1; // 0 未运行 / 1 未授权 / 2 就绪
+    private boolean autoInstallPending = false;
+    private boolean autoPermRequested = false;
+
+    private File currentArchive;
+    private Plan currentPlan;
+
+    private interface CopyProgress {
+        void onProgress(long copied, long total);
+    }
+
+    // ---------- 生命周期 ----------
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        Window w = getWindow();
+        w.setStatusBarColor(BG);
+        w.setNavigationBarColor(BG);
+
+        buildUi();
+        deleteRec(new File(getCacheDir(), "work"));
+
+        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener, main);
+        Shizuku.addBinderDeadListener(binderDeadListener, main);
+        Shizuku.addRequestPermissionResultListener(permListener);
+
+        addLog("Shizuku 安装器已启动");
+        refreshShizuku(false);
+        handleIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshShizuku(false);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        try { Shizuku.removeBinderReceivedListener(binderReceivedListener); } catch (Throwable ignore) { }
+        try { Shizuku.removeBinderDeadListener(binderDeadListener); } catch (Throwable ignore) { }
+        try { Shizuku.removeRequestPermissionResultListener(permListener); } catch (Throwable ignore) { }
+        task.shutdownNow();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            String name = queryDisplayName(uri);
+            loadUri(uri, name != null ? name : "file", false);
+        }
+    }
+
+    // ---------- Shizuku ----------
+
+    private final Shizuku.OnBinderReceivedListener binderReceivedListener = new Shizuku.OnBinderReceivedListener() {
+        @Override
+        public void onBinderReceived() {
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    refreshShizuku(true);
+                }
+            });
+        }
+    };
+
+    private final Shizuku.OnBinderDeadListener binderDeadListener = new Shizuku.OnBinderDeadListener() {
+        @Override
+        public void onBinderDead() {
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    shizukuState = 0;
+                    addLog("[Shizuku] 服务连接断开");
+                    refreshShizuku(false);
+                }
+            });
+        }
+    };
+
+    private final Shizuku.OnRequestPermissionResultListener permListener = new Shizuku.OnRequestPermissionResultListener() {
+        @Override
+        public void onRequestPermissionResult(int requestCode, int grantResult) {
+            final boolean granted = grantResult == PackageManager.PERMISSION_GRANTED;
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    addLog("[Shizuku] 授权结果：" + (granted ? "已允许" : "被拒绝"));
+                    refreshShizuku(false);
+                }
+            });
+        }
+    };
+
+    private void refreshShizuku(final boolean verbose) {
+        int st = 0;
+        String detail;
+        int version = -1;
+        try {
+            if (!Shizuku.pingBinder()) {
+                st = 0;
+                detail = "Shizuku 服务未运行：请先启动 Shizuku（无线调试 / root）";
+            } else {
+                version = Shizuku.getVersion();
+                if (Shizuku.isPreV11()) {
+                    st = 0;
+                    detail = "Shizuku 版本过旧（v" + version + "），需要 v11 以上";
+                } else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                    st = 2;
+                    detail = "Shizuku v" + version + " · 已授权 · 可静默安装";
+                } else {
+                    st = 1;
+                    detail = "Shizuku v" + version + " · 尚未授权，点右侧「授权」";
+                }
+            }
+        } catch (Throwable t) {
+            st = 0;
+            detail = "检测 Shizuku 失败：" + t;
+        }
+        shizukuState = st;
+        if (statusDot != null) {
+            statusDot.setBackground(oval(st == 2 ? GREEN : st == 1 ? YELLOW : RED));
+            statusTitle.setText(st == 2 ? "Shizuku 已就绪" : st == 1 ? "Shizuku 已连接" : "Shizuku 未就绪");
+            statusDetail.setText(detail);
+            statusAction.setText(st == 1 ? "授权" : st == 0 ? "打开 Shizuku" : "刷新");
+        }
+        updateInstallButton();
+        if (verbose) addLog("[Shizuku] " + detail);
+        maybeAutoInstall();
+    }
+
+    private void onStatusAction() {
+        if (shizukuState == 1) {
+            requestShizukuPermission();
+        } else if (shizukuState == 0) {
+            openShizuku();
+        } else {
+            refreshShizuku(true);
+        }
+    }
+
+    private void requestShizukuPermission() {
+        try {
+            addLog("[Shizuku] 申请授权…");
+            Shizuku.requestPermission(REQ_SHIZUKU_PERM);
+        } catch (Throwable t) {
+            addLog("申请 Shizuku 授权失败：" + t);
+            toast("申请授权失败：" + t);
+        }
+    }
+
+    private void openShizuku() {
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage("moe.shizuku.manager");
+            if (i != null) {
+                startActivity(i);
+            } else {
+                toast("未找到 Shizuku 应用，请先安装并启动 Shizuku");
+            }
+        } catch (Throwable t) {
+            toast("无法打开 Shizuku：" + t);
+        }
+    }
+
+    // ---------- 文件选择与读取 ----------
+
+    private void pickFile() {
+        if (installing) {
+            toast("正在安装，请稍候");
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(Intent.createChooser(i, "选择 APKS / XAPK / APK"), REQ_PICK);
+        } catch (Throwable t) {
+            toast("无法打开文件选择器：" + t);
+        }
+    }
+
+    private void handleIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(action) || "android.intent.action.INSTALL_PACKAGE".equals(action)) {
+            uri = intent.getData();
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            try { uri = intent.getParcelableExtra(Intent.EXTRA_STREAM); } catch (Throwable ignore) { }
+        }
+        if (uri == null) return;
+        String name = queryDisplayName(uri);
+        if (TextUtils.isEmpty(name)) {
+            String last = uri.getLastPathSegment();
+            name = TextUtils.isEmpty(last) ? "file" : last;
+            int slash = name.lastIndexOf('/');
+            if (slash >= 0) name = name.substring(slash + 1);
+        }
+        addLog("[打开] " + name);
+        loadUri(uri, name, true);
+    }
+
+    private void loadUri(final Uri uri, final String name, boolean auto) {
+        if (installing) {
+            toast("正在安装，请稍候");
+            return;
+        }
+        final int seq = ++parseSeq;
+        autoInstallPending = auto;
+        autoPermRequested = false;
+        loading = true;
+        currentArchive = null;
+        currentPlan = null;
+
+        fileTitle.setText(name);
+        fileSub.setText("正在读取文件…");
+        fileInfoBox.setVisibility(View.GONE);
+        progressBox.setVisibility(View.VISIBLE);
+        progressBar.setProgress(0);
+        progressText.setText("读取文件…");
+        updateInstallButton();
+        addLog("读取：" + name);
+
+        final long sizeHint = querySize(uri);
+        task.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File dir = new File(getCacheDir(), "work");
+                    deleteRec(dir);
+                    if (!dir.exists() && !dir.mkdirs()) throw new Exception("无法创建缓存目录");
+                    if (sizeHint > 0) {
+                        long avail = dir.getUsableSpace();
+                        if (avail < sizeHint + 32L * 1024 * 1024) {
+                            throw new Exception("存储空间不足：需要约 " + ShizukuInstaller.humanSize(sizeHint)
+                                    + "，可用 " + ShizukuInstaller.humanSize(avail));
+                        }
+                    }
+                    final File dst = new File(dir, "package" + extOf(name));
+                    copyUri(uri, dst, sizeHint, new CopyProgress() {
+                        private long lastPost = 0;
+
+                        @Override
+                        public void onProgress(long copied, long total) {
+                            long now = SystemClock.uptimeMillis();
+                            if (now - lastPost < 120 && (total <= 0 || copied < total)) return;
+                            lastPost = now;
+                            final int pct = total > 0 ? (int) Math.min(100, copied * 100 / total) : -1;
+                            final long c = copied;
+                            final long t = total;
+                            main.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (seq != parseSeq) return;
+                                    progressBar.setProgress(pct < 0 ? 0 : pct * 10);
+                                    progressText.setText("读取文件  " + ShizukuInstaller.humanSize(c)
+                                            + (t > 0 ? " / " + ShizukuInstaller.humanSize(t) + "  " + pct + "%" : ""));
+                                }
+                            });
+                        }
+                    });
+                    if (seq != parseSeq) return;
+
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (seq != parseSeq) return;
+                            progressText.setText("解析安装包…");
+                        }
+                    });
+
+                    final Plan plan = ArchiveParser.buildPlan(MainActivity.this, dst, name);
+                    if (seq != parseSeq) return;
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (seq != parseSeq) return;
+                            loading = false;
+                            currentArchive = dst;
+                            currentPlan = plan;
+                            progressBox.setVisibility(View.GONE);
+                            showPlan(plan);
+                            updateInstallButton();
+                            maybeAutoInstall();
+                        }
+                    });
+                } catch (final Throwable t) {
+                    final String msg = t.getMessage() != null ? t.getMessage() : t.toString();
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (seq != parseSeq) return;
+                            loading = false;
+                            progressBox.setVisibility(View.GONE);
+                            fileSub.setText("读取失败");
+                            addLog("✗ " + msg);
+                            toast("读取失败：" + msg);
+                            updateInstallButton();
+                        }
+                    });
+                    autoInstallPending = false;
+                }
+            }
+        });
+    }
+
+    private void copyUri(Uri uri, File dst, long total, CopyProgress cb) throws Exception {
+        ContentResolver cr = getContentResolver();
+        InputStream in = cr.openInputStream(uri);
+        if (in == null) throw new Exception("无法打开文件");
+        OutputStream out = new FileOutputStream(dst);
+        try {
+            byte[] buf = new byte[256 * 1024];
+            long copied = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                copied += n;
+                if (cb != null) cb.onProgress(copied, total);
+            }
+            out.flush();
+            if (cb != null) cb.onProgress(copied, total);
+        } finally {
+            try { in.close(); } catch (Throwable ignore) { }
+            try { out.close(); } catch (Throwable ignore) { }
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        if ("file".equals(uri.getScheme()) && uri.getPath() != null) {
+            String p = uri.getPath();
+            int i = p.lastIndexOf('/');
+            return i >= 0 ? p.substring(i + 1) : p;
+        }
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0 && !c.isNull(idx)) return c.getString(idx);
+            }
+        } catch (Throwable ignore) {
+        } finally {
+            if (c != null) try { c.close(); } catch (Throwable ignore) { }
+        }
+        String last = uri.getLastPathSegment();
+        if (last != null) {
+            last = Uri.decode(last);
+            int i = last.lastIndexOf('/');
+            if (i >= 0) last = last.substring(i + 1);
+        }
+        return last;
+    }
+
+    private long querySize(Uri uri) {
+        if ("file".equals(uri.getScheme()) && uri.getPath() != null) {
+            return new File(uri.getPath()).length();
+        }
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                if (idx >= 0 && !c.isNull(idx)) return c.getLong(idx);
+            }
+        } catch (Throwable ignore) {
+        } finally {
+            if (c != null) try { c.close(); } catch (Throwable ignore) { }
+        }
+        return -1;
+    }
+
+    private void showPlan(final Plan p) {
+        fileTitle.setText(p.fileName);
+        fileSub.setText(p.typeLabel + " · " + ShizukuInstaller.humanSize(p.fileSize)
+                + " · " + p.splits.size() + " 个组件");
+        fileInfoBox.setVisibility(View.VISIBLE);
+        if (p.iconBitmap != null) {
+            appIcon.setImageBitmap(p.iconBitmap);
+            appIcon.setVisibility(View.VISIBLE);
+        } else {
+            appIcon.setVisibility(View.GONE);
+        }
+        appNameView.setText(!TextUtils.isEmpty(p.appName) ? p.appName : "未知应用");
+        appPkgView.setText(!TextUtils.isEmpty(p.packageName) ? p.packageName : "包名未知");
+
+        StringBuilder ver = new StringBuilder("版本 ");
+        if (!TextUtils.isEmpty(p.versionName)) ver.append(p.versionName);
+        if (p.versionCode >= 0) ver.append(" (").append(p.versionCode).append(")");
+        if (TextUtils.isEmpty(p.versionName) && p.versionCode < 0) ver.append("未知");
+        ver.append(" · ").append(p.typeLabel);
+        appVerView.setText(ver.toString());
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("安装组件 ").append(p.splits.size()).append(" 个（")
+                .append(ShizukuInstaller.humanSize(p.totalSize())).append("）：");
+        for (int i = 0; i < p.splits.size(); i++) {
+            Plan.Split s = p.splits.get(i);
+            sb.append("\n  ").append(i + 1).append(". ").append(s.label)
+                    .append("  ").append(ShizukuInstaller.humanSize(s.size));
+        }
+        appSplitsView.setText(sb.toString());
+
+        StringBuilder notes = new StringBuilder();
+        if (!p.expansions.isEmpty()) {
+            notes.append("含 ").append(p.expansions.size())
+                    .append(" 个 OBB 数据文件，安装成功后自动写入 /sdcard/Android/obb/");
+        }
+        for (String w : p.notes) {
+            if (notes.length() > 0) notes.append("\n");
+            notes.append("⚠ ").append(w);
+        }
+        appNoteView.setText(notes.toString());
+        appNoteView.setVisibility(notes.length() > 0 ? View.VISIBLE : View.GONE);
+
+        addLog("识别为 " + p.typeLabel + "：" + p.appName + " / " + p.packageName
+                + " / " + p.splits.size() + " 个组件");
+    }
+
+    // ---------- 安装 ----------
+
+    private void maybeAutoInstall() {
+        if (!autoInstallPending) return;
+        if (loading || installing) return;
+        if (currentPlan == null || currentArchive == null) return;
+        if (shizukuState == 2) {
+            autoInstallPending = false;
+            addLog("自动开始安装…");
+            startInstall();
+        } else if (shizukuState == 1) {
+            if (!autoPermRequested) {
+                autoPermRequested = true;
+                requestShizukuPermission();
+            }
+        } else {
+            if (!autoPermRequested) {
+                autoPermRequested = true;
+                addLog("Shizuku 未运行，无法自动安装；启动 Shizuku 后会自动继续");
+            }
+        }
+    }
+
+    private void startInstall() {
+        if (installing) return;
+        if (loading) {
+            toast("文件还在读取中");
+            return;
+        }
+        if (shizukuState != 2) {
+            toast("Shizuku 未就绪");
+            onStatusAction();
+            return;
+        }
+        final Plan plan = currentPlan;
+        final File archive = currentArchive;
+        if (plan == null || archive == null) return;
+
+        installing = true;
+        updateInstallButton();
+        progressBox.setVisibility(View.VISIBLE);
+        progressBar.setProgress(0);
+        progressText.setText("准备安装…");
+        final boolean replace = cbReplace.isChecked();
+        final boolean downgrade = cbDowngrade.isChecked();
+
+        addLog("开始安装：" + plan.appName + "（" + plan.splits.size() + " 个组件）");
+        task.execute(new Runnable() {
+            @Override
+            public void run() {
+                ShizukuInstaller.Callback cb = new ShizukuInstaller.Callback() {
+                    @Override
+                    public void onLog(final String line) {
+                        main.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                addLog(line);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onProgress(final double fraction, final String stage) {
+                        main.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                int p = (int) Math.max(0, Math.min(1000, fraction * 1000));
+                                progressBar.setProgress(p);
+                                progressText.setText(stage + "  " + (int) (fraction * 100) + "%");
+                            }
+                        });
+                    }
+                };
+                final ShizukuInstaller.Result r = ShizukuInstaller.install(
+                        MainActivity.this, archive, plan, replace, downgrade, cb);
+                if (r.ok && !plan.expansions.isEmpty()) {
+                    progressText.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            progressText.setText("写入 OBB 数据…");
+                        }
+                    });
+                    ShizukuInstaller.deployExpansions(archive, plan, cb);
+                }
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        installing = false;
+                        updateInstallButton();
+                        if (r.ok) {
+                            progressBar.setProgress(1000);
+                            progressText.setText("安装成功");
+                            addLog("✓ 安装成功：" + plan.appName + " / " + plan.packageName);
+                        } else {
+                            progressText.setText("安装失败");
+                            addLog("✗ " + r.message);
+                        }
+                        showResultDialog(r.ok, plan, r);
+                    }
+                });
+            }
+        });
+    }
+
+    private void showResultDialog(boolean ok, final Plan plan, ShizukuInstaller.Result r) {
+        if (isFinishing() || isDestroyed()) return;
+        try {
+            AlertDialog.Builder b = new AlertDialog.Builder(this);
+            if (ok) {
+                StringBuilder msg = new StringBuilder();
+                if (!TextUtils.isEmpty(plan.appName)) msg.append(plan.appName).append("\n");
+                if (!TextUtils.isEmpty(plan.packageName)) msg.append(plan.packageName).append("\n\n");
+                msg.append(plan.splits.size()).append(" 个组件已安装");
+                if (!plan.expansions.isEmpty()) msg.append("\nOBB 数据已写入 /sdcard/Android/obb/");
+                b.setTitle("安装成功");
+                b.setMessage(msg.toString());
+                b.setPositiveButton("打开应用", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        openApp(plan.packageName);
+                    }
+                });
+                b.setNegativeButton("关闭", null);
+            } else {
+                b.setTitle("安装失败");
+                b.setMessage(r.message != null ? r.message : "未知错误");
+                b.setPositiveButton("好", null);
+            }
+            b.show();
+        } catch (Throwable ignore) { }
+    }
+
+    private void openApp(String pkg) {
+        if (TextUtils.isEmpty(pkg)) return;
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } else {
+                toast("找不到应用启动入口");
+            }
+        } catch (Throwable t) {
+            toast("打开失败：" + t);
+        }
+    }
+
+    private void updateInstallButton() {
+        if (installBtn == null) return;
+        boolean enabled = !installing && !loading && currentPlan != null && shizukuState == 2;
+        installBtn.setEnabled(enabled);
+        installBtn.setAlpha(enabled ? 1f : 0.42f);
+        installBtn.setText(installing ? "安装中…" : loading ? "读取中…" : "安装");
+        installBtn.setBackground(roundRect(enabled ? ACCENT : CARD2, enabled ? 0 : BORDER, enabled ? 0 : 1, 12));
+    }
+
+    // ---------- UI 构建 ----------
+
+    private void buildUi() {
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(BG);
+        sv.setFillViewport(true);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(16), dp(16), dp(24));
+        sv.addView(root, new ScrollView.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        sv.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                root.setPadding(dp(16), dp(16) + insets.getSystemWindowInsetTop(),
+                        dp(16), dp(24) + insets.getSystemWindowInsetBottom());
+                return insets;
+            }
+        });
+        setContentView(sv);
+
+        TextView title = text("Shizuku 安装器", TXT, 25, true);
+        root.addView(title);
+        TextView sub = text("打开 APKS / XAPK 即为安装 · Shizuku 以 shell 身份静默完成", DIM, 12.5f, false);
+        root.addView(sub, mt(4));
+
+        // 状态卡
+        LinearLayout statusCard = card();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        statusDot = new View(this);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(10), dp(10));
+        dlp.rightMargin = dp(10);
+        row.addView(statusDot, dlp);
+        statusTitle = text("检查 Shizuku…", TXT, 15, true);
+        row.addView(statusTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        statusAction = text("刷新", ACCENT, 13, true);
+        statusAction.setGravity(Gravity.CENTER);
+        statusAction.setBackground(roundRect(CARD2, BORDER, 1, 8));
+        statusAction.setPadding(dp(12), dp(7), dp(12), dp(7));
+        statusAction.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                onStatusAction();
+            }
+        });
+        row.addView(statusAction);
+        statusCard.addView(row);
+        statusDetail = text("", DIM, 12, false);
+        statusCard.addView(statusDetail, mt(8));
+        root.addView(statusCard, mt(14));
+
+        // 文件卡
+        LinearLayout fileCard = card();
+        pickBtn = text("选择 APKS / XAPK / APK 文件", Color.WHITE, 15, true);
+        pickBtn.setGravity(Gravity.CENTER);
+        pickBtn.setBackground(roundRect(ACCENT, 0, 0, 12));
+        pickBtn.setPadding(dp(14), dp(14), dp(14), dp(14));
+        pickBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pickFile();
+            }
+        });
+        fileCard.addView(pickBtn, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        fileTitle = text("也可以从文件管理器直接打开 .apks / .xapk", DIM, 12.5f, false);
+        fileCard.addView(fileTitle, mt(12));
+        fileSub = text("", DIM, 11.5f, false);
+        fileCard.addView(fileSub, mt(3));
+
+        fileInfoBox = new LinearLayout(this);
+        fileInfoBox.setOrientation(LinearLayout.VERTICAL);
+        fileInfoBox.setVisibility(View.GONE);
+        LinearLayout appRow = new LinearLayout(this);
+        appRow.setOrientation(LinearLayout.HORIZONTAL);
+        appRow.setGravity(Gravity.CENTER_VERTICAL);
+        appIcon = new ImageView(this);
+        appIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(46), dp(46));
+        ilp.rightMargin = dp(12);
+        appRow.addView(appIcon, ilp);
+        LinearLayout nameCol = new LinearLayout(this);
+        nameCol.setOrientation(LinearLayout.VERTICAL);
+        appNameView = text("", TXT, 16, true);
+        nameCol.addView(appNameView);
+        appPkgView = text("", DIM, 12, false);
+        nameCol.addView(appPkgView, mt(2));
+        appRow.addView(nameCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        fileInfoBox.addView(appRow, mt(12));
+        appVerView = text("", SUBTXT, 12.5f, false);
+        fileInfoBox.addView(appVerView, mt(10));
+        appSplitsView = text("", DIM, 12, false);
+        appSplitsView.setLineSpacing(0, 1.15f);
+        fileInfoBox.addView(appSplitsView, mt(6));
+        appNoteView = text("", WARN, 12, false);
+        appNoteView.setLineSpacing(0, 1.15f);
+        fileInfoBox.addView(appNoteView, mt(6));
+        fileCard.addView(fileInfoBox);
+
+        // 选项
+        LinearLayout optRow = new LinearLayout(this);
+        optRow.setOrientation(LinearLayout.HORIZONTAL);
+        cbReplace = new CheckBox(this);
+        cbReplace.setText("覆盖安装 (-r)");
+        cbReplace.setTextColor(SUBTXT);
+        cbReplace.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        cbReplace.setChecked(true);
+        cbReplace.setButtonTintList(ColorStateList.valueOf(ACCENT));
+        optRow.addView(cbReplace);
+        cbDowngrade = new CheckBox(this);
+        cbDowngrade.setText("允许降级 (-d)");
+        cbDowngrade.setTextColor(SUBTXT);
+        cbDowngrade.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        cbDowngrade.setButtonTintList(ColorStateList.valueOf(ACCENT));
+        LinearLayout.LayoutParams oplp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        oplp.leftMargin = dp(14);
+        optRow.addView(cbDowngrade, oplp);
+        fileCard.addView(optRow, mt(10));
+
+        installBtn = text("安装", Color.WHITE, 16, true);
+        installBtn.setGravity(Gravity.CENTER);
+        installBtn.setPadding(dp(14), dp(15), dp(14), dp(15));
+        installBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startInstall();
+            }
+        });
+        fileCard.addView(installBtn, mt(10));
+        root.addView(fileCard, mt(12));
+
+        // 进度
+        progressBox = new LinearLayout(this);
+        progressBox.setOrientation(LinearLayout.VERTICAL);
+        progressBox.setVisibility(View.GONE);
+        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(1000);
+        progressBar.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        progressBar.setProgressBackgroundTintList(ColorStateList.valueOf(CARD2));
+        progressBox.addView(progressBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(6)));
+        progressText = text("", DIM, 12, false);
+        progressBox.addView(progressText, mt(6));
+        root.addView(progressBox, mt(12));
+
+        // 日志卡
+        LinearLayout logCard = card();
+        TextView logTitle = text("日志", DIM, 12, true);
+        logCard.addView(logTitle);
+        logScroll = new ScrollView(this);
+        logScroll.setBackground(roundRect(0xFF0A0D12, 0, 0, 10));
+        logView = text("", 0xFFB9C6D8, 11, false);
+        logView.setTypeface(Typeface.MONOSPACE);
+        logView.setLineSpacing(0, 1.18f);
+        logView.setTextIsSelectable(true);
+        logView.setPadding(dp(10), dp(8), dp(10), dp(8));
+        logScroll.addView(logView);
+        LinearLayout.LayoutParams lslp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(180));
+        lslp.topMargin = dp(8);
+        logCard.addView(logScroll, lslp);
+        root.addView(logCard, mt(12));
+
+        updateInstallButton();
+    }
+
+    private LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(roundRect(CARD, BORDER, 1, 14));
+        c.setPadding(dp(14), dp(14), dp(14), dp(14));
+        return c;
+    }
+
+    private LinearLayout.LayoutParams mt(int topDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(topDp);
+        return lp;
+    }
+
+    private int dp(float v) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
+    }
+
+    private TextView text(String s, int color, float sp, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextColor(color);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setLineSpacing(0, 1.12f);
+        return t;
+    }
+
+    private GradientDrawable roundRect(int fill, int strokeColor, int strokeW, float radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setColor(fill);
+        g.setCornerRadius(dp(radiusDp));
+        if (strokeW > 0) g.setStroke(dp(strokeW), strokeColor);
+        return g;
+    }
+
+    private GradientDrawable oval(int fill) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(fill);
+        return g;
+    }
+
+    private void addLog(String line) {
+        if (line == null) return;
+        String ts = tsFmt.format(new Date());
+        String[] parts = line.split("\n");
+        for (String s : parts) {
+            String t = s.trim();
+            if (t.isEmpty()) continue;
+            logLines.add(ts + "  " + t);
+        }
+        while (logLines.size() > 300) logLines.remove(0);
+        StringBuilder sb = new StringBuilder();
+        for (String s : logLines) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(s);
+        }
+        if (logView != null) {
+            logView.setText(sb.toString());
+            if (logScroll != null) {
+                logScroll.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        logScroll.fullScroll(View.FOCUS_DOWN);
+                    }
+                });
+            }
+        }
+    }
+
+    private void toast(String msg) {
+        try {
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignore) { }
+    }
+
+    private static String extOf(String name) {
+        String l = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (l.endsWith(".apk")) return ".apk";
+        if (l.endsWith(".xapk")) return ".xapk";
+        if (l.endsWith(".apks")) return ".apks";
+        if (l.endsWith(".apkm")) return ".apkm";
+        if (l.endsWith(".zip")) return ".zip";
+        return ".bin";
+    }
+
+    private static void deleteRec(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] list = f.listFiles();
+            if (list != null) {
+                for (File c : list) deleteRec(c);
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+}
