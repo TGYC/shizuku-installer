@@ -29,10 +29,13 @@
   - GamesToday FileProvider 按 `external_storage_root/…`、`name/…` 等还原
   - 其余回退显示完整 URI
 - Shizuku 状态检测 / 一键申请授权 / 打开 Shizuku
+- **软件更新**：标题栏「检查更新」读取 GitHub Releases 最新版本；有新版本可一键下载并通过 Shizuku 覆盖安装（自更新）
+- 日志面板可上下滑动查看历史日志；自动滚到底部仅在贴底时生效；长按日志可选择/复制全部日志
 
 ## 下载
 
 到 [Releases](../../releases) 下载最新的 `Shizuku安装器.apk`（或自行构建，见下）。
+完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 - 系统要求：Android 9+（minSdk 28），Shizuku v11+（已在 Shizuku v13 / Android 17 上测试）
 
@@ -42,6 +45,7 @@
 2. 安装 APK，打开一次并允许 Shizuku 授权。
 3. 在文件管理器 / 浏览器下载完成通知里点「打开」`.xapk` / `.apks`，App 会读取 → 解析 → 自动开始安装。
    也可以打开 App 后点「选择 APKS / XAPK / APK 文件」。
+4. 标题栏点「检查更新」可从 GitHub Releases 下载新版本并用 Shizuku 直接覆盖安装（自更新）。
 
 > 部分国产系统（vivo / 小米 / OPPO 等）会拦截 shell 安装：在系统弹出的「安全守护 / 安装确认」里点**继续安装**；
 > 也可到开发者选项打开「USB 安装」；**锁屏状态下系统会直接拒绝安装**（`INSTALL_FAILED_ABORTED: User rejected permissions`）。
@@ -83,6 +87,7 @@ libs/                      Shizuku API 13.1.0 jars
 
 - `moe.shizuku.manager.permission.API_V23` + `rikka.shizuku.ShizukuProvider` + `moe.shizuku.client.V3_SUPPORT`
 - `android.permission.QUERY_ALL_PACKAGES`（用于「打开应用」和读取归档 APK 的图标 / 名称）
+- `android.permission.INTERNET`（仅用于「检查更新」访问 GitHub Releases 并下载新版本 APK）
 - 文件关联：
   - APK：`application/vnd.android.package-archive`
   - 扩展名 pathPattern：`.*\.xapk`、`.*\.apks`、`.*\.apkm`、`.*\.apk`（大小写）
@@ -107,6 +112,10 @@ libs/                      Shizuku API 13.1.0 jars
 - 1.3 修复 `pathPattern` 必须配 `host="*"` 才生效（之前会匹配所有 content/file 文件）；日志显示详细位置
 - 1.4 修复远程计划 base 排序（之前 base 最后写入）；commit 失败后不再多调 `install-abandon` 刷异常栈；
   ABORTED 提示改为「安装被取消或未确认」；GamesToday FileProvider URI 还原为真实路径显示
+- 1.5 「检查更新」自更新（GitHub Releases）；修复日志面板无法上滑（嵌套 ScrollView 手势冲突），
+  自动滚动改为贴底才跟随；新增 CHANGELOG.md
+
+完整更新日志见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 参考与致谢
 

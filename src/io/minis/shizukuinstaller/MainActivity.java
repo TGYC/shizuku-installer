@@ -23,6 +23,7 @@ import android.provider.OpenableColumns;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -34,10 +35,13 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -45,6 +49,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import rikka.shizuku.Shizuku;
 
@@ -82,8 +89,14 @@ public class MainActivity extends Activity {
     private TextView appNameView, appPkgView, appVerView, appSplitsView, appNoteView;
     private CheckBox cbReplace, cbDowngrade;
     private TextView installBtn, progressText, logView;
+    private TextView updateBtn;
     private ProgressBar progressBar;
     private ScrollView logScroll;
+    private boolean logPinned = true; // 日志是否自动跟随到底部（用户上滑查看旧日志后暂停）
+    private boolean checkingUpdate = false;
+
+    static final String UPDATE_OWNER = "TGYC";
+    static final String UPDATE_REPO = "shizuku-installer";
 
     private boolean loading = false;
     private boolean installing = false;
@@ -589,6 +602,368 @@ public class MainActivity extends Activity {
         });
     }
 
+    // ---------- 软件更新（GitHub Releases） ----------
+
+    private static class UpdateInfo {
+        String versionName;
+        String notes;
+        String apkUrl;
+        long size;
+    }
+
+    private String getCurrentVersionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    private void checkForUpdate() {
+        if (checkingUpdate) return;
+        checkingUpdate = true;
+        if (updateBtn != null) {
+            updateBtn.setEnabled(false);
+            updateBtn.setAlpha(0.5f);
+            updateBtn.setText("检查中…");
+        }
+        addLog("[更新] 检查 GitHub Releases…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                UpdateInfo info = null;
+                String err = null;
+                try {
+                    info = fetchLatestRelease();
+                } catch (Throwable t) {
+                    err = t.toString();
+                }
+                final UpdateInfo fi = info;
+                final String fe = err;
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        checkingUpdate = false;
+                        if (updateBtn != null) {
+                            updateBtn.setEnabled(true);
+                            updateBtn.setAlpha(1f);
+                            updateBtn.setText("检查更新");
+                        }
+                        if (fe != null) {
+                            addLog("[更新] 检查失败：" + fe);
+                            toast("检查更新失败：" + fe);
+                            return;
+                        }
+                        if (fi == null) {
+                            addLog("[更新] 没有找到可用的 Release");
+                            toast("没有找到可用的更新");
+                            return;
+                        }
+                        String cur = getCurrentVersionName();
+                        addLog("[更新] 最新版本 v" + fi.versionName + "，当前 v" + cur);
+                        if (compareVersion(fi.versionName, cur) <= 0) {
+                            addLog("[更新] 已是最新版本");
+                            toast("已是最新版本 v" + cur);
+                            return;
+                        }
+                        showUpdateDialog(fi);
+                    }
+                });
+            }
+        }, "update-check").start();
+    }
+
+    private UpdateInfo fetchLatestRelease() throws Exception {
+        String api = "https://api.github.com/repos/" + UPDATE_OWNER + "/" + UPDATE_REPO + "/releases/latest";
+        HttpURLConnection c = (HttpURLConnection) new URL(api).openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(20000);
+        c.setRequestProperty("Accept", "application/vnd.github+json");
+        c.setRequestProperty("User-Agent", "ShizukuInstaller/" + getCurrentVersionName());
+        int code = c.getResponseCode();
+        if (code != 200) {
+            c.disconnect();
+            throw new Exception("HTTP " + code);
+        }
+        InputStream in = c.getInputStream();
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+        in.close();
+        c.disconnect();
+
+        JSONObject root = new JSONObject(new String(bo.toByteArray(), "UTF-8"));
+        UpdateInfo info = new UpdateInfo();
+        String tag = root.optString("tag_name", "");
+        if (tag.startsWith("v") || tag.startsWith("V")) tag = tag.substring(1);
+        info.versionName = tag.trim();
+        info.notes = root.optString("body", "");
+        JSONArray assets = root.optJSONArray("assets");
+        if (assets != null) {
+            for (int i = 0; i < assets.length(); i++) {
+                JSONObject a = assets.optJSONObject(i);
+                if (a == null) continue;
+                String name = a.optString("name", "");
+                if (name.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                    info.apkUrl = a.optString("browser_download_url", null);
+                    info.size = a.optLong("size", -1);
+                    break;
+                }
+            }
+        }
+        if (TextUtils.isEmpty(info.versionName) || TextUtils.isEmpty(info.apkUrl)) return null;
+        return info;
+    }
+
+    private static int compareVersion(String a, String b) {
+        try {
+            String[] pa = a.split("[^0-9]+");
+            String[] pb = b.split("[^0-9]+");
+            int n = Math.max(pa.length, pb.length);
+            for (int i = 0; i < n; i++) {
+                int x = (i < pa.length && !pa[i].isEmpty()) ? Integer.parseInt(pa[i]) : 0;
+                int y = (i < pb.length && !pb[i].isEmpty()) ? Integer.parseInt(pb[i]) : 0;
+                if (x != y) return x > y ? 1 : -1;
+            }
+        } catch (Throwable ignore) { }
+        return a.compareTo(b);
+    }
+
+    private void showUpdateDialog(final UpdateInfo info) {
+        if (isFinishing() || isDestroyed()) return;
+        try {
+            StringBuilder msg = new StringBuilder();
+            msg.append("当前版本：v").append(getCurrentVersionName());
+            msg.append("\n最新版本：v").append(info.versionName);
+            if (info.size > 0) msg.append("（").append(ShizukuInstaller.humanSize(info.size)).append("）");
+            if (!TextUtils.isEmpty(info.notes)) {
+                String notes = info.notes.trim();
+                if (notes.length() > 900) notes = notes.substring(0, 900) + "…";
+                msg.append("\n\n").append(notes);
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("发现新版本 v" + info.versionName)
+                    .setMessage(msg.toString())
+                    .setPositiveButton("下载并安装", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int which) {
+                            startUpdate(info);
+                        }
+                    })
+                    .setNegativeButton("稍后", null)
+                    .show();
+        } catch (Throwable ignore) { }
+    }
+
+    private void startUpdate(final UpdateInfo info) {
+        if (installing || loading) {
+            toast("当前有任务进行中，请稍候");
+            return;
+        }
+        if (shizukuState != 2) {
+            toast("Shizuku 未就绪，无法安装更新");
+            onStatusAction();
+            return;
+        }
+        installing = true;
+        updateInstallButton();
+        progressBox.setVisibility(View.VISIBLE);
+        progressBar.setProgress(0);
+        progressText.setText("下载更新 v" + info.versionName + "…");
+        addLog("[更新] 开始下载：" + info.apkUrl);
+
+        task.execute(new Runnable() {
+            @Override
+            public void run() {
+                File dir = new File(getCacheDir(), "update");
+                deleteRec(dir);
+                if (!dir.exists() && !dir.mkdirs()) {
+                    failUpdate("无法创建更新缓存目录");
+                    return;
+                }
+                final File apk = new File(dir, "update.apk");
+                try {
+                    downloadFile(info.apkUrl, apk, info.size, new CopyProgress() {
+                        private long last = 0;
+
+                        @Override
+                        public void onProgress(long copied, long total) {
+                            long now = SystemClock.uptimeMillis();
+                            if (now - last < 150 && (total <= 0 || copied < total)) return;
+                            last = now;
+                            final int pct = total > 0 ? (int) Math.min(100, copied * 100 / total) : -1;
+                            final long c = copied;
+                            final long t = total;
+                            main.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    progressBar.setProgress(pct < 0 ? 0 : pct * 10);
+                                    progressText.setText("下载更新  " + ShizukuInstaller.humanSize(c)
+                                            + (t > 0 ? " / " + ShizukuInstaller.humanSize(t) + "  " + pct + "%" : ""));
+                                }
+                            });
+                        }
+                    });
+                } catch (Throwable t) {
+                    failUpdate("下载失败：" + t);
+                    return;
+                }
+
+                final Plan plan = new Plan();
+                plan.type = Plan.TYPE_APK;
+                plan.typeLabel = "APK";
+                plan.fileName = "Shizuku安装器-v" + info.versionName + ".apk";
+                plan.fileSize = apk.length();
+                Plan.Split s = new Plan.Split();
+                s.filePath = apk.getAbsolutePath();
+                s.name = "base.apk";
+                s.label = "base";
+                s.size = apk.length();
+                plan.splits.add(s);
+                try {
+                    android.content.pm.PackageInfo pi = getPackageManager()
+                            .getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+                    if (pi == null) {
+                        failUpdate("下载的文件不是有效的 APK");
+                        return;
+                    }
+                    if (!getPackageName().equals(pi.packageName)) {
+                        failUpdate("下载的 APK 不是本应用（" + pi.packageName + "）");
+                        return;
+                    }
+                    plan.packageName = pi.packageName;
+                    plan.versionName = pi.versionName;
+                    plan.versionCode = pi.getLongVersionCode();
+                    plan.appName = "Shizuku 安装器";
+                } catch (Throwable t) {
+                    failUpdate("解析更新包失败：" + t);
+                    return;
+                }
+
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        addLog("[更新] 下载完成（" + ShizukuInstaller.humanSize(apk.length())
+                                + "），开始安装 v" + info.versionName);
+                        progressText.setText("安装更新 v" + info.versionName + "…");
+                        progressBar.setProgress(0);
+                    }
+                });
+
+                ShizukuInstaller.Callback cb = new ShizukuInstaller.Callback() {
+                    @Override
+                    public void onLog(final String line) {
+                        main.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                addLog(line);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onProgress(final double fraction, final String stage) {
+                        main.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                int p = (int) Math.max(0, Math.min(1000, fraction * 1000));
+                                progressBar.setProgress(p);
+                                progressText.setText(stage + "  " + (int) (fraction * 100) + "%");
+                            }
+                        });
+                    }
+                };
+                final ShizukuInstaller.Result r = ShizukuInstaller.install(
+                        MainActivity.this, apk, plan, true, false, cb);
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        installing = false;
+                        updateInstallButton();
+                        if (r.ok) {
+                            progressBar.setProgress(1000);
+                            progressText.setText("更新成功，重新打开应用后生效");
+                            addLog("✓ 更新成功：v" + info.versionName + "（安装时 App 可能被系统关闭，重新打开即可）");
+                            toast("更新成功，请重新打开应用");
+                        } else {
+                            progressText.setText("更新失败");
+                            addLog("✗ 更新失败：" + r.message);
+                            if (r.message != null && r.message.contains("INSTALL_FAILED")) {
+                                showResultDialog(false, plan, r);
+                            } else {
+                                toast(r.message != null ? r.message : "更新失败");
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void failUpdate(final String msg) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                installing = false;
+                updateInstallButton();
+                progressText.setText("更新失败");
+                addLog("✗ " + msg);
+                toast(msg);
+            }
+        });
+    }
+
+    private void downloadFile(String urlStr, File dst, long expectSize, CopyProgress cb) throws Exception {
+        HttpURLConnection c = openHttp(urlStr);
+        long total = c.getContentLengthLong();
+        if (total <= 0) total = expectSize;
+        InputStream in = c.getInputStream();
+        OutputStream out = new FileOutputStream(dst);
+        try {
+            byte[] buf = new byte[64 * 1024];
+            long copied = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                copied += n;
+                if (cb != null) cb.onProgress(copied, total);
+            }
+            out.flush();
+        } finally {
+            try { in.close(); } catch (Throwable ignore) { }
+            try { out.close(); } catch (Throwable ignore) { }
+            try { c.disconnect(); } catch (Throwable ignore) { }
+        }
+    }
+
+    /** 打开 URL 并手动跟随 301/302/303/307/308 重定向（GitHub Release 资源会跳转到 objects.githubusercontent.com）。 */
+    private HttpURLConnection openHttp(String urlStr) throws Exception {
+        String current = urlStr;
+        for (int hop = 0; hop < 6; hop++) {
+            HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(60000);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("User-Agent", "ShizukuInstaller/" + getCurrentVersionName());
+            c.setRequestProperty("Accept", "application/octet-stream");
+            int code = c.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = c.getHeaderField("Location");
+                c.disconnect();
+                if (loc == null || loc.isEmpty()) throw new Exception("HTTP " + code + " 没有 Location");
+                current = loc;
+                continue;
+            }
+            if (code != 200) {
+                c.disconnect();
+                throw new Exception("HTTP " + code);
+            }
+            return c;
+        }
+        throw new Exception("重定向次数过多");
+    }
+
     // ---------- 安装 ----------
 
     private void maybeAutoInstall() {
@@ -768,10 +1143,31 @@ public class MainActivity extends Activity {
         });
         setContentView(sv);
 
+        LinearLayout headRow = new LinearLayout(this);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout headCol = new LinearLayout(this);
+        headCol.setOrientation(LinearLayout.VERTICAL);
         TextView title = text("Shizuku 安装器", TXT, 25, true);
-        root.addView(title);
-        TextView sub = text("打开 APKS / XAPK 即为安装 · Shizuku 以 shell 身份静默完成", DIM, 12.5f, false);
-        root.addView(sub, mt(4));
+        headCol.addView(title);
+        TextView sub = text("v" + getCurrentVersionName() + " · 打开即装 · Shizuku 静默安装", DIM, 12.5f, false);
+        headCol.addView(sub, mt(4));
+        headRow.addView(headCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        updateBtn = text("检查更新", ACCENT, 13, true);
+        updateBtn.setGravity(Gravity.CENTER);
+        updateBtn.setBackground(roundRect(CARD2, BORDER, 1, 8));
+        updateBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
+        updateBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                checkForUpdate();
+            }
+        });
+        LinearLayout.LayoutParams ublp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ublp.leftMargin = dp(8);
+        headRow.addView(updateBtn, ublp);
+        root.addView(headRow);
 
         // 状态卡
         LinearLayout statusCard = card();
@@ -897,18 +1293,49 @@ public class MainActivity extends Activity {
 
         // 日志卡
         LinearLayout logCard = card();
-        TextView logTitle = text("日志", DIM, 12, true);
+        TextView logTitle = text("日志 · 长按可选择复制", DIM, 12, true);
         logCard.addView(logTitle);
         logScroll = new ScrollView(this);
         logScroll.setBackground(roundRect(0xFF0A0D12, 0, 0, 10));
+        logScroll.setVerticalScrollBarEnabled(true);
+        logScroll.setScrollbarFadingEnabled(false);
+        // 外层 ScrollView 会抢走内层日志的上下滑手势，触摸日志面板时禁止外层拦截
+        logScroll.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    v.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                return false;
+            }
+        });
+        logScroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+            @Override
+            public void onScrollChange(View v, int scrollX, int scrollY, int oldScrollX, int oldScrollY) {
+                if (!v.canScrollVertically(1)) {
+                    logPinned = true; // 回到底部后恢复自动跟随
+                } else if (scrollY < oldScrollY) {
+                    logPinned = false; // 用户往上翻看旧日志时不要抢回底部
+                }
+            }
+        });
         logView = text("", 0xFFB9C6D8, 11, false);
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setLineSpacing(0, 1.18f);
-        logView.setTextIsSelectable(true);
         logView.setPadding(dp(10), dp(8), dp(10), dp(8));
         logScroll.addView(logView);
+        logView.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                showLogDialog();
+                return true;
+            }
+        });
         LinearLayout.LayoutParams lslp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(180));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(220));
         lslp.topMargin = dp(8);
         logCard.addView(logScroll, lslp);
         root.addView(logCard, mt(12));
@@ -961,6 +1388,48 @@ public class MainActivity extends Activity {
         return g;
     }
 
+    /** 长按主界面日志弹出可选择/复制的对话框（主界面日志本身保持可上下滚动，不抢手势）。 */
+    private void showLogDialog() {
+        if (logView == null) return;
+        final String all = logView.getText().toString();
+        if (TextUtils.isEmpty(all)) {
+            toast("日志是空的");
+            return;
+        }
+        try {
+            TextView tv = new TextView(this);
+            tv.setText(all);
+            tv.setTextColor(0xFFD6E0EC);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            tv.setTypeface(Typeface.MONOSPACE);
+            tv.setTextIsSelectable(true);
+            tv.setPadding(dp(14), dp(10), dp(14), dp(10));
+            ScrollView sc = new ScrollView(this);
+            sc.setBackgroundColor(0xFF0A0D12);
+            sc.addView(tv);
+            new AlertDialog.Builder(this)
+                    .setTitle("日志（长按文字选择，或点「复制全部」）")
+                    .setView(sc)
+                    .setPositiveButton("复制全部", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            try {
+                                android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                        getSystemService(CLIPBOARD_SERVICE);
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("Shizuku 安装器日志", all));
+                                toast("已复制全部日志");
+                            } catch (Throwable t) {
+                                toast("复制失败：" + t);
+                            }
+                        }
+                    })
+                    .setNegativeButton("关闭", null)
+                    .show();
+        } catch (Throwable t) {
+            toast("无法显示日志：" + t);
+        }
+    }
+
     private void addLog(String line) {
         if (line == null) return;
         String ts = tsFmt.format(new Date());
@@ -978,11 +1447,13 @@ public class MainActivity extends Activity {
         }
         if (logView != null) {
             logView.setText(sb.toString());
-            if (logScroll != null) {
+            if (logScroll != null && logPinned) {
                 logScroll.post(new Runnable() {
                     @Override
                     public void run() {
-                        logScroll.fullScroll(View.FOCUS_DOWN);
+                        if (logPinned) {
+                            logScroll.fullScroll(View.FOCUS_DOWN);
+                        }
                     }
                 });
             }
