@@ -3,6 +3,7 @@ package io.minis.shizukuinstaller;
 import android.content.Context;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -124,36 +125,43 @@ public class ShizukuInstaller {
                     cb.onProgress(0.05 + 0.80 * (baseDone / (double) total),
                             "写入 " + label + " (" + (i + 1) + "/" + plan.splits.size() + ")");
 
-                    InputStream rawIn;
-                    if (s.filePath != null) {
-                        rawIn = new FileInputStream(s.filePath);
-                    } else {
-                        ZipEntry ze = zip.getEntry(s.entry);
-                        if (ze == null) {
-                            r.message = "压缩包中找不到 " + s.entry;
-                            abandon(sid, cb);
-                            sid = -1;
-                            return r;
-                        }
-                        if (sz <= 0) {
-                            sz = ze.getSize();
-                            if (sz <= 0) { sz = countStream(zip.getInputStream(ze)); }
-                        }
-                        rawIn = zip.getInputStream(ze);
-                    }
-                    BufferedInputStream in = new BufferedInputStream(rawIn, 256 * 1024);
                     ProcOut w;
-                    try {
-                        String wcmd = "pm install-write -S " + sz + " " + sid + " " + shellQuote(s.name) + " -";
-                        w = streamToCommand(wcmd, in, sz, new ProgressPipe() {
-                            @Override
-                            public void onBytes(long written) {
-                                double f = 0.05 + 0.80 * ((baseDone + written) / (double) total);
-                                cb.onProgress(f, "写入 " + label + " (" + (idx + 1) + "/" + plan.splits.size() + ")");
+                    if (s.remotePath != null) {
+                        // 远程路径（GamesToday 解包目录）：由 shell 自己 cat | pm，数据不经过本 App
+                        String wcmd = "cat " + shellQuote(s.remotePath)
+                                + " | pm install-write -S " + sz + " " + sid + " " + shellQuote(s.name) + " -";
+                        w = run(new String[]{"sh", "-c", wcmd}, 600000);
+                    } else {
+                        InputStream rawIn;
+                        if (s.filePath != null) {
+                            rawIn = new FileInputStream(s.filePath);
+                        } else {
+                            ZipEntry ze = zip.getEntry(s.entry);
+                            if (ze == null) {
+                                r.message = "压缩包中找不到 " + s.entry;
+                                abandon(sid, cb);
+                                sid = -1;
+                                return r;
                             }
-                        }, 600000);
-                    } finally {
-                        try { in.close(); } catch (Throwable ignore) { }
+                            if (sz <= 0) {
+                                sz = ze.getSize();
+                                if (sz <= 0) { sz = countStream(zip.getInputStream(ze)); }
+                            }
+                            rawIn = zip.getInputStream(ze);
+                        }
+                        BufferedInputStream in = new BufferedInputStream(rawIn, 256 * 1024);
+                        try {
+                            String wcmd = "pm install-write -S " + sz + " " + sid + " " + shellQuote(s.name) + " -";
+                            w = streamToCommand(wcmd, in, sz, new ProgressPipe() {
+                                @Override
+                                public void onBytes(long written) {
+                                    double f = 0.05 + 0.80 * ((baseDone + written) / (double) total);
+                                    cb.onProgress(f, "写入 " + label + " (" + (idx + 1) + "/" + plan.splits.size() + ")");
+                                }
+                            }, 600000);
+                        } finally {
+                            try { in.close(); } catch (Throwable ignore) { }
+                        }
                     }
                     String wout = w.all();
                     String wlow = wout.toLowerCase(Locale.ROOT);
@@ -205,6 +213,27 @@ public class ShizukuInstaller {
 
     public static void deployExpansions(File archive, Plan plan, Callback cb) {
         if (plan == null || plan.expansions.isEmpty()) return;
+        if (plan.isRemote()) {
+            String rp = plan.splits.get(0).remotePath;
+            int slash = rp.lastIndexOf('/');
+            String baseDir = slash > 0 ? rp.substring(0, slash) : rp;
+            for (String f : plan.expansions) {
+                String src = baseDir + "/" + f;
+                String dest = expansionDest(f, plan.packageName);
+                String dir = dest.substring(0, Math.max(0, dest.lastIndexOf('/')));
+                cb.onLog("写入 OBB：" + dest);
+                try {
+                    String cmd = "mkdir -p " + shellQuote(dir) + " && cat " + shellQuote(src)
+                            + " > " + shellQuote(dest) + " && chmod 644 " + shellQuote(dest);
+                    ProcOut o = run(new String[]{"sh", "-c", cmd}, 900000);
+                    if (o.code == 0) cb.onLog("✓ OBB 已写入：" + dest);
+                    else cb.onLog("⚠ 写入 OBB 失败：" + cleanPmError(o.all()));
+                } catch (Throwable t) {
+                    cb.onLog("⚠ 写入 OBB 失败：" + t);
+                }
+            }
+            return;
+        }
         ZipFile zip = null;
         try {
             zip = new ZipFile(archive);
@@ -365,6 +394,63 @@ public class ShizukuInstaller {
             ProcOut o = run(new String[]{"sh", "-c", "pm install-abandon " + sid}, 30000);
             if (cb != null) cb.onLog("已取消会话 " + sid + (o.all().isEmpty() ? "" : "：" + o.all()));
         } catch (Throwable ignore) { }
+    }
+
+    // ------------------------------------------------------------ 远程文件（GamesToday 解包目录）
+
+    /** 通过 Shizuku shell 探测 / 读取远程文件（本 App 自己无权访问 /sdcard/Android/obb/其它包/）。 */
+    public static class ShellProbe implements ArchiveParser.RemoteProbe {
+        @Override
+        public boolean exists(String absPath) {
+            try {
+                ProcOut o = run(new String[]{"sh", "-c", "test -f " + shellQuote(absPath) + " && echo 1"}, 15000);
+                return o.all().contains("1");
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        @Override
+        public long size(String absPath) throws Exception {
+            ProcOut o = run(new String[]{"sh", "-c", "stat -c %s " + shellQuote(absPath)}, 15000);
+            if (o.code != 0) throw new Exception(o.all());
+            String s = o.out.trim();
+            int nl = s.indexOf('\n');
+            if (nl > 0) s = s.substring(0, nl);
+            return Long.parseLong(s.trim());
+        }
+
+        @Override
+        public String readText(String absPath) throws Exception {
+            ProcOut o = run(new String[]{"sh", "-c", "cat " + shellQuote(absPath)}, 30000);
+            if (o.code != 0) throw new Exception(o.all());
+            return o.out;
+        }
+
+        @Override
+        public byte[] readBytes(String absPath) throws Exception {
+            return runShellBytes("cat " + shellQuote(absPath));
+        }
+    }
+
+    public static byte[] runShellBytes(String cmd) throws Exception {
+        Process p = Shizuku.newProcess(new String[]{"sh", "-c", cmd}, null, null);
+        final StringBuilder err = new StringBuilder();
+        Thread tErr = drain(p.getErrorStream(), err);
+        tErr.start();
+        try { p.getOutputStream().close(); } catch (Throwable ignore) { }
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        InputStream in = p.getInputStream();
+        byte[] buf = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            bo.write(buf, 0, n);
+            if (bo.size() > 4 * 1024 * 1024) break; // 只用于图标等小文件
+        }
+        int code = waitForProcess(p, 60000);
+        joinQuietly(tErr, 1000);
+        if (code != 0) throw new Exception("命令失败(" + code + ")：" + err.toString().trim());
+        return bo.toByteArray();
     }
 
     // ------------------------------------------------------------ 文本工具
