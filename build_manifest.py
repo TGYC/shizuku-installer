@@ -10,6 +10,7 @@ RES_IDS = {
     'launchMode': 0x0101001d,
     'mimeType': 0x01010026,
     'scheme': 0x01010027,
+    'host': 0x01010028,
     'pathPattern': 0x0101002c,
     'exported': 0x01010010,
     'authorities': 0x01010018,
@@ -102,8 +103,8 @@ def plain(name, value):
 ROOT = Node('manifest')
 ROOT.attrs = [
     plain('package', 'io.minis.shizukuinstaller'),
-    ('android', 'versionCode', 'int', 2),
-    ('android', 'versionName', 'str', '1.1'),
+    ('android', 'versionCode', 'int', 3),
+    ('android', 'versionName', 'str', '1.2'),
 ]
 
 n_sdk = Node('uses-sdk')
@@ -188,6 +189,17 @@ n_act.children.append(_filter(
     ['android.intent.action.VIEW'],
     ['android.intent.category.DEFAULT'],
     _ext_data))
+
+# GamesToday（com.hotplaygames.gt）下载完成后交出的 FileProvider URI。
+# 只匹配它的 authority，不会影响文件管理器里的普通 zip。
+n_act.children.append(_filter(
+    ['android.intent.action.VIEW'],
+    ['android.intent.category.DEFAULT'],
+    [
+        [('android', 'scheme', 'str', 'content')],
+        [('android', 'host', 'str', 'com.hotplaygames.gt.fileProvider')],
+        [('android', 'mimeType', 'str', '*/*')],
+    ]))
 
 # Shizuku API 的 provider（用于接收 Shizuku binder）
 n_shz = Node('provider')

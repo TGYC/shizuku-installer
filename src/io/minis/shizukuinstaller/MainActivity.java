@@ -145,7 +145,7 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_PICK && resultCode == RESULT_OK && data != null && data.getData() != null) {
             Uri uri = data.getData();
             String name = queryDisplayName(uri);
-            loadUri(uri, name != null ? name : "file", false);
+            loadUri(uri, name != null ? name : "file", false, false);
         }
     }
 
@@ -296,12 +296,17 @@ public class MainActivity extends Activity {
             int slash = name.lastIndexOf('/');
             if (slash >= 0) name = name.substring(slash + 1);
         }
+        String sourceFrom = null;
+        try { sourceFrom = intent.getStringExtra("ext_source_from"); } catch (Throwable ignore) { }
+        String auth = uri.getAuthority();
+        final boolean gamesToday = "com.hotplaygames.gt".equals(sourceFrom)
+                || (auth != null && auth.startsWith("com.hotplaygames.gt"));
         addLog("[打开] " + name);
         addLog("URI: " + uri);
-        loadUri(uri, name, true);
+        loadUri(uri, name, true, gamesToday);
     }
 
-    private void loadUri(final Uri uri, final String name, boolean auto) {
+    private void loadUri(final Uri uri, final String name, boolean auto, final boolean gamesToday) {
         if (installing) {
             toast("正在安装，请稍候");
             return;
@@ -390,20 +395,40 @@ public class MainActivity extends Activity {
                         }
                     });
                 } catch (final Throwable t) {
-                    final String msg = readErrorText(t);
+                    String errText = readErrorText(t);
+                    Plan remotePlan = null;
+                    if (gamesToday) {
+                        // GamesToday 的「打开」对解包模式的下载会传一个不存在的 <包名>.zip，
+                        // 这里回退到它的解包目录 /sdcard/Android/obb/com.hotplaygames.gt/xapk/<包名>/
+                        remotePlan = tryGamesTodayPlan(name);
+                        if (remotePlan == null) {
+                            errText = "GamesToday 的「打开」传入了不存在的 " + name
+                                    + "（它的解包目录里也没找到对应的 XAPK）。可以在 GamesToday 里重新下载或用它自带的安装按钮。";
+                        }
+                    }
+                    final String msg = errText;
+                    final Plan rp = remotePlan;
                     main.post(new Runnable() {
                         @Override
                         public void run() {
                             if (seq != parseSeq) return;
                             loading = false;
                             progressBox.setVisibility(View.GONE);
+                            if (rp != null) {
+                                currentArchive = null;
+                                currentPlan = rp;
+                                showPlan(rp);
+                                updateInstallButton();
+                                maybeAutoInstall();
+                                return;
+                            }
                             fileSub.setText("读取失败");
                             addLog("✗ " + msg);
                             toast("读取失败：" + msg);
                             updateInstallButton();
                         }
                     });
-                    autoInstallPending = false;
+                    if (rp == null) autoInstallPending = false;
                 }
             }
         });
@@ -522,12 +547,49 @@ public class MainActivity extends Activity {
                 + " / " + p.splits.size() + " 个组件");
     }
 
+    /** GamesToday 解包目录回退（在后台线程调用）：返回 Plan 或 null。 */
+    private Plan tryGamesTodayPlan(String displayName) {
+        try {
+            String pkg = displayName;
+            if (pkg != null) {
+                String low = pkg.toLowerCase(Locale.ROOT);
+                if (low.endsWith(".zip")) pkg = pkg.substring(0, pkg.length() - 4);
+                else if (low.endsWith(".xapk")) pkg = pkg.substring(0, pkg.length() - 5);
+            }
+            if (TextUtils.isEmpty(pkg)) return null;
+            final String dir = "/sdcard/Android/obb/com.hotplaygames.gt/xapk/" + pkg;
+            ShizukuInstaller.ShellProbe probe = new ShizukuInstaller.ShellProbe();
+            if (!probe.exists(dir + "/manifest.json")) {
+                bgLog("[GamesToday] 找不到解包目录：" + dir);
+                return null;
+            }
+            bgLog("[GamesToday] 检测到解包目录，直接从目录安装：" + dir);
+            Plan p = ArchiveParser.buildGamesTodayPlan(pkg, dir, probe);
+            bgLog("识别为 GamesToday 解包目录：" + p.appName + " / " + p.packageName
+                    + " / " + p.splits.size() + " 个组件");
+            return p;
+        } catch (Throwable t) {
+            bgLog("[GamesToday] 回退失败：" + t);
+            return null;
+        }
+    }
+
+    private void bgLog(final String line) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                addLog(line);
+            }
+        });
+    }
+
     // ---------- 安装 ----------
 
     private void maybeAutoInstall() {
         if (!autoInstallPending) return;
         if (loading || installing) return;
-        if (currentPlan == null || currentArchive == null) return;
+        if (currentPlan == null) return;
+        if (currentArchive == null && !currentPlan.isRemote()) return;
         if (shizukuState == 2) {
             autoInstallPending = false;
             addLog("自动开始安装…");
@@ -558,7 +620,8 @@ public class MainActivity extends Activity {
         }
         final Plan plan = currentPlan;
         final File archive = currentArchive;
-        if (plan == null || archive == null) return;
+        if (plan == null) return;
+        if (archive == null && !plan.isRemote()) return;
 
         installing = true;
         updateInstallButton();

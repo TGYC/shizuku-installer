@@ -194,6 +194,83 @@ public class ArchiveParser {
         return plan;
     }
 
+    // ------------------------------------------------------------------ GamesToday 解包目录
+
+    /** 由 Shizuku shell 提供的远程文件探测 / 读取能力。 */
+    public interface RemoteProbe {
+        boolean exists(String absPath);
+        long size(String absPath) throws Exception;
+        String readText(String absPath) throws Exception;
+        byte[] readBytes(String absPath) throws Exception;
+    }
+
+    /**
+     * GamesToday（com.hotplaygames.gt）把 XAPK 解包到
+     * /sdcard/Android/obb/com.hotplaygames.gt/xapk/&lt;包名&gt;/，但「打开」时传的是不存在的 &lt;包名&gt;.zip。
+     * 这里直接从它的解包目录构建安装计划。
+     */
+    public static Plan buildGamesTodayPlan(String packageName, String dir, RemoteProbe probe) throws Exception {
+        String json = probe.readText(dir + "/manifest.json");
+        JSONObject xm = new JSONObject(json);
+        Plan plan = new Plan();
+        plan.type = Plan.TYPE_XAPK;
+        plan.typeLabel = "XAPK";
+        plan.fileName = packageName + ".xapk";
+        plan.appName = optString(xm, "name");
+        plan.packageName = optString(xm, "package_name");
+        if (isBlank(plan.packageName)) plan.packageName = packageName;
+        plan.versionName = optString(xm, "version_name");
+        plan.versionCode = parseLong(optString(xm, "version_code"), -1);
+
+        String iconEntry = optString(xm, "icon");
+        if (iconEntry != null) {
+            try {
+                byte[] b = probe.readBytes(dir + "/" + iconEntry);
+                plan.iconBitmap = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.length);
+            } catch (Throwable ignore) { }
+        }
+
+        JSONArray arr = xm.optJSONArray("split_apks");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String file = optString(o, "file");
+                if (file == null) continue;
+                if (!file.toLowerCase(Locale.ROOT).endsWith(".apk")) continue;
+                String p = dir + "/" + file;
+                if (!probe.exists(p)) {
+                    plan.notes.add("GamesToday 目录中缺少：" + file);
+                    continue;
+                }
+                Plan.Split s = new Plan.Split();
+                s.remotePath = p;
+                s.name = uniqueName(plan, sanitizeName(file));
+                String id = optString(o, "id");
+                s.label = id != null ? id : baseLabel(file);
+                s.size = probe.size(p);
+                plan.splits.add(s);
+            }
+        }
+        if (plan.splits.isEmpty()) throw new Exception("GamesToday 下载目录里没有可安装的 APK");
+        sortBaseFirst(plan);
+
+        JSONArray ex = xm.optJSONArray("expansions");
+        if (ex != null) {
+            for (int i = 0; i < ex.length(); i++) {
+                Object o = ex.opt(i);
+                String f = null;
+                if (o instanceof JSONObject) f = optString((JSONObject) o, "file");
+                else if (o instanceof String) f = (String) o;
+                if (f != null) plan.expansions.add(f);
+            }
+        }
+        plan.fileSize = plan.totalSize();
+        plan.notes.add("GamesToday 下载目录（XAPK 已解包）");
+        finishName(plan);
+        return plan;
+    }
+
     // ------------------------------------------------------------------ APKS
 
     private static void selectApks(ZipFile zip, List<ZipEntry> allApks, Plan plan) {

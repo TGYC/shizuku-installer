@@ -34,6 +34,8 @@ public class Plan {
         public String entry;
         /** 直接文件路径（单 APK 时使用）。 */
         public String filePath;
+        /** 只有 shell 可读的远程路径（GamesToday 解包目录等），由 sh cat | pm install-write 写入。 */
+        public String remotePath;
         /** 传给 pm install-write 的分包名。 */
         public String name;
         /** 界面上显示的名称。 */
@@ -52,5 +54,13 @@ public class Plan {
             if ("base".equals(s.label)) return true;
         }
         return false;
+    }
+
+    /** 是否所有组件都来自 shell 可读的远程路径（没有本地压缩包）。 */
+    public boolean isRemote() {
+        for (Split s : splits) {
+            if (s.remotePath == null) return false;
+        }
+        return !splits.isEmpty();
     }
 }
