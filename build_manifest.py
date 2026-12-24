@@ -103,8 +103,8 @@ def plain(name, value):
 ROOT = Node('manifest')
 ROOT.attrs = [
     plain('package', 'io.minis.shizukuinstaller'),
-    ('android', 'versionCode', 'int', 3),
-    ('android', 'versionName', 'str', '1.2'),
+    ('android', 'versionCode', 'int', 4),
+    ('android', 'versionName', 'str', '1.3'),
 ]
 
 n_sdk = Node('uses-sdk')
@@ -177,9 +177,12 @@ n_act.children.append(_filter(
     ]))
 
 # 按文件扩展名匹配（很多文件管理器只给 */* 或没有 MIME）
+# 注意：Android 的 IntentFilter 只有同时声明 scheme 和 authority(host) 时才会检查
+# pathPattern；只写 scheme 不写 host 时 path 会被忽略，*/* 就会匹配所有文件。
 _ext_data = [
     [('android', 'scheme', 'str', 'content')],
     [('android', 'scheme', 'str', 'file')],
+    [('android', 'host', 'str', '*')],
     [('android', 'mimeType', 'str', '*/*')],
 ]
 for _pat in [r'.*\.xapk', r'.*\.apks', r'.*\.apkm', r'.*\.apk',
