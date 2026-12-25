@@ -2,6 +2,15 @@
 
 本项目的所有重要改动都记录在这里。
 
+## v1.7 — 2026-12-25
+
+### 修复
+- **`pm install-commit` 带 dexopt 警告被误判为失败**：Android 17 在 dexopt 处理 external profile 失败时会输出
+  `Warning: … The profile does not match the APK …` 并以 `Completed with warning(s)` 结束（退出码 0，包实际已经装上），
+  之前因为输出不含 `Success` 被当成「安装失败：Completed with warning(s)」。
+  现在只以是否存在 `Failure` 与退出码判断失败；`Success` 或 `Completed with warning(s)` 都算成功，
+  并额外记一行「commit 带 dexopt 警告但包已安装成功」。修复后 OBB 也会正常继续写入。
+
 ## v1.6 — 2026-12-25
 
 ### 行为变更

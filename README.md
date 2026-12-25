@@ -116,6 +116,7 @@ libs/                      Shizuku API 13.1.0 jars
   自动滚动改为贴底才跟随；新增 CHANGELOG.md
 - 1.6 外部打开（GamesToday / 文件管理器 / 浏览器）不再直接安装，改为弹出「确认安装」对话框等待用户确认；
   长按日志可选择/复制（对话框），并兼容日志上下滑动
+- 1.7 修复 Android 17 `pm install-commit` 输出 `Completed with warning(s)`（dexopt 警告、包已装好）被误判为失败的问题
 
 完整更新日志见 [CHANGELOG.md](CHANGELOG.md)。
 

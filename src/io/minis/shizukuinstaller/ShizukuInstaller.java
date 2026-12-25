@@ -189,12 +189,19 @@ public class ShizukuInstaller {
             String cout = commit.all();
             if (!cout.isEmpty()) cb.onLog(trimForLog(cout));
             String clow = cout.toLowerCase(Locale.ROOT);
-            if (cout.contains("Failure") || commit.code != 0 || !clow.contains("success")) {
+            // Android 17 的 pm install-commit 在 dexopt 有警告时会输出 "Completed with warning(s)"
+            // （退出码 0，包其实已经装上）；不能因为不含 "success" 就当失败。只认 Failure / 非零退出码为失败。
+            boolean commitOk = commit.code == 0 && !cout.contains("Failure")
+                    && (clow.contains("success") || clow.contains("completed with warning"));
+            if (!commitOk) {
                 r.message = "安装失败：" + cleanPmError(cout);
                 r.raw = cout;
                 // commit 失败后系统已结束该会话，再 abandon 会报 SecurityException，不必再调
                 sid = -1;
                 return r;
+            }
+            if (!clow.contains("success")) {
+                cb.onLog("✓ commit 带 dexopt 警告但包已安装成功");
             }
 
             sid = -1;
